@@ -89,8 +89,8 @@ export function molt(adapter: HostAdapter, summarizer?: Summarizer): void {
 			let nudge: string | null = null;
 			if (percent > config.maxContextPercent) nudge = CONTEXT_STRONG_NUDGE;
 			else if (percent > config.maxContextPercent * 0.8) nudge = CONTEXT_SOFT_NUDGE;
-			else if (state.currentTurn % 4 === 3) nudge = TURN_NUDGE;
-			else if (pruned.filter((m) => m.role === "toolResult").length % 8 === 7) nudge = ITERATION_NUDGE;
+			else if (percent > 0.5 && state.currentTurn % 4 === 3) nudge = TURN_NUDGE;
+			else if (percent > 0.5 && pruned.filter((m) => m.role === "toolResult").length % 8 === 7) nudge = ITERATION_NUDGE;
 			if (nudge) {
 				pruned.push({ role: "user", content: nudge, timestamp: Date.now() });
 			}
