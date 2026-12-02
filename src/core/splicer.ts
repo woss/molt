@@ -259,18 +259,28 @@ function stripExistingMessageIds(msg: AnyMsg): void {
 	msg.content = content;
 }
 
-/** Inject sequential mNNN ids; idempotent (strip first). */
+/** Inject sticky mNNN ids; idempotent (strip first). Ids are reused per message timestamp across
+ * passes, so a splice that removes messages never shifts the ids of surviving ones — deferred
+ * references the model announced earlier stay valid. */
 function injectMessageIds(messages: AnyMsg[], state: MoltState): void {
 	state.messageIdSnapshot.clear();
-	let counter = 1;
+	const seenTs = new Set<number>();
 	for (const msg of messages) {
 		const role: string = msg.role ?? "";
 		if (PASSTHROUGH_ROLES.has(role)) continue;
 		if (!ID_ELIGIBLE_ROLES.has(role)) continue;
 
 		stripExistingMessageIds(msg);
-		const id = `m${String(counter).padStart(3, "0")}`;
-		counter++;
+		const ts = msg.timestamp;
+		let id = typeof ts === "number" && !seenTs.has(ts) ? state.messageIds.get(ts) : undefined;
+		if (!id) {
+			id = `m${String(state.nextMessageId).padStart(3, "0")}`;
+			state.nextMessageId++;
+			if (typeof ts === "number") {
+				state.messageIds.set(ts, id);
+				seenTs.add(ts);
+			}
+		}
 		const idTag = `\n<molt-id>${id}</molt-id>`;
 
 		if (role === "user") {
@@ -300,7 +310,7 @@ function injectMessageIds(messages: AnyMsg[], state: MoltState): void {
 			}
 		}
 
-		if (msg.timestamp !== undefined) state.messageIdSnapshot.set(id, msg.timestamp);
+		if (typeof ts === "number") state.messageIdSnapshot.set(id, ts);
 	}
 }
 

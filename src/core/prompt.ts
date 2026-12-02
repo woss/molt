@@ -19,6 +19,8 @@ DO NOT COMPRESS raw context still needed for edits, precise references, or activ
 
 Prefer small, closed, summary-safe compressions; batch independent ranges in one call. Use steady housekeeping — regular small molts over infrequent massive ones.
 
+Never announce a deferred compression ("I'll molt mNNN next turn") — if a range is closed, molt it now; if not, keep working.
+
 Use only boundary IDs visible in context (\`mNNN\` for messages, \`bN\` for molted blocks); \`startId\` must appear before \`endId\`. Never invent IDs.
 `.trim();
 

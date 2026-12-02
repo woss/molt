@@ -105,6 +105,32 @@ describe("splicer", () => {
 		expect(text.match(/<molt-id>m001<\/molt-id>/g)).toHaveLength(1);
 	});
 
+	it("keeps ids sticky across a splice so deferred references stay valid", () => {
+		const state = createState();
+		const messages = [userMsg("a"), userMsg("b"), userMsg("c"), userMsg("d")];
+		applyPruning(messages, state, 2);
+		// Molt away the first two messages; the last two must keep their ids.
+		state.compressionBlocks.push({
+			id: 1,
+			topic: "t",
+			summary: "summary",
+			startTimestamp: messages[0]!.timestamp,
+			endTimestamp: messages[1]!.timestamp,
+			anchorTimestamp: messages[2]!.timestamp,
+			active: true,
+			sourceTokens: 0,
+			summaryTokenEstimate: 4,
+			createdAt: 1,
+		});
+		const two = applyPruning(messages, state, 2);
+		const raw = two.filter((m) => !JSON.stringify(m.content).includes("Molted section"));
+		expect(raw).toHaveLength(2);
+		// Survivors keep their ids: a deferred reference like "compress up to m003" still resolves.
+		expect(String(raw[0]!.content)).toMatch("molt-id>m003<");
+		expect(String(raw[1]!.content)).toMatch("molt-id>m004<");
+		expect(state.messageIdSnapshot.get("m003")).toBe(messages[2]!.timestamp);
+	});
+
 	it("dedups repeated identical tool outputs keeping the last", () => {
 		const state = createState();
 		record(state, "t1", 0, 10, "read");
