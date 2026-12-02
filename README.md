@@ -15,7 +15,7 @@ flowchart TB
     subgraph live["Live turn (omp extension hooks)"]
         A["tool_call / tool_result"] --> B["ToolRecord: fingerprint,<br>turnIndex, tokenEstimate"]
         C["message_end"] --> D["telemetry: real spend,<br>cache read/write tokens"]
-        E["context event"] --> F["splicer: splice compression blocks,<br>repair orphans, dedup, purge errors,<br>inject mNNN ids"]
+        E["context event"] --> F["splicer: splice compression blocks,<br>repair orphans, dedup, purge errors,<br>inject sticky mNNN ids"]
     end
     F --> G{"scheduler gate"}
     G -- "context > 70%<br>AND net savings > $0" --> H["summarizer<br>(configurable model, default @smol)"]
@@ -43,7 +43,7 @@ Fire requires **all** of: auto mode on, context usage above `maxContextPercent` 
 
 ### Splice pipeline
 
-Each `context` pass runs, in order: clone messages → apply compression blocks (assistant↔toolCall/toolResult groups kept atomic, summary inserted at the block's anchor) → repair orphaned tool pairs → dedup identical tool calls by input fingerprint → purge stale error outputs → inject sequential `<molt-id>mNNN</molt-id>` markers. Idempotent across passes.
+Each `context` pass runs, in order: clone messages → apply compression blocks (assistant↔toolCall/toolResult groups kept atomic, summary inserted at the block's anchor) → repair orphaned tool pairs → dedup identical tool calls by input fingerprint → purge stale error outputs → inject sticky `mNNN` markers (ids persist across passes). Idempotent across passes.
 
 A molted range becomes:
 

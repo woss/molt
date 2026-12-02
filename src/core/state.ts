@@ -32,6 +32,9 @@ export interface MoltState {
 	prunedToolIds: Set<string>;
 	compressionBlocks: CompressionBlock[];
 	nextBlockId: number;
+	/** Sticky mNNN ids by message timestamp, so ids survive splice renumbering across passes. */
+	messageIds: Map<number, string>;
+	nextMessageId: number;
 	messageIdSnapshot: Map<string, number>;
 	currentTurn: number;
 	realSpendUsd: number;
@@ -50,6 +53,8 @@ export function createState(): MoltState {
 		prunedToolIds: new Set(),
 		compressionBlocks: [],
 		nextBlockId: 1,
+		messageIds: new Map(),
+		nextMessageId: 1,
 		messageIdSnapshot: new Map(),
 		currentTurn: 0,
 		realSpendUsd: 0,
@@ -81,6 +86,8 @@ export function createInputFingerprint(toolName: string, args: Record<string, un
 export interface SerializedMoltState {
 	blocks: Array<Omit<CompressionBlock, "anchorTimestamp"> & { anchorTimestamp: number | null }>;
 	nextBlockId: number;
+	messageIds: Array<[number, string]>;
+	nextMessageId: number;
 	prunedToolIds: string[];
 	tokensSaved: number;
 	readRate: number;
@@ -100,6 +107,8 @@ export function serializeMoltState(state: MoltState): SerializedMoltState {
 			anchorTimestamp: Number.isFinite(b.anchorTimestamp) ? b.anchorTimestamp : null,
 		})),
 		nextBlockId: state.nextBlockId,
+		messageIds: [...state.messageIds],
+		nextMessageId: state.nextMessageId,
 		prunedToolIds: [...state.prunedToolIds],
 		tokensSaved: state.tokensSaved,
 		readRate: state.readRate,
@@ -144,6 +153,8 @@ export function deserializeMoltState(raw: unknown): Partial<MoltState> | undefin
 	return {
 		compressionBlocks: validBlocks,
 		nextBlockId: data.nextBlockId ?? (validBlocks.length > 0 ? Math.max(0, ...validBlocks.map((b) => b.id)) + 1 : 1),
+		messageIds: new Map(data.messageIds ?? []),
+		nextMessageId: data.nextMessageId ?? 1,
 		prunedToolIds: new Set(data.prunedToolIds ?? []),
 		tokensSaved: data.tokensSaved ?? 0,
 		readRate: data.readRate ?? 0,
