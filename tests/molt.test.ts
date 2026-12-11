@@ -427,3 +427,64 @@ describe("molt tool", () => {
 		expect(details.blockIds).toEqual([1]);
 	});
 });
+describe("deepseek nested-arguments wrapper", () => {
+	function fakeHost(): HostAdapter {
+		return {
+			state: createState(),
+			onToolRecord: () => {},
+			onMessageEnd: () => {},
+			registerTools: () => {},
+			sessionMessages: () => [],
+			appendMetric: () => {},
+		};
+	}
+
+	function seedIds(host: HostAdapter): void {
+		host.state.messageIdSnapshot.set("m001", 1000);
+		host.state.messageIdSnapshot.set("m005", 1004);
+	}
+
+	it("unwraps params nested as an arguments JSON string", async () => {
+		const host = fakeHost();
+		seedIds(host);
+		const [moltTool] = createTools(host, host.state);
+		const result = await moltTool.execute("t1", {
+			arguments: JSON.stringify({
+				topic: "Vision provider switch",
+				ranges: [{ startId: "m001", endId: "m005", summary: "s" }],
+			}),
+		});
+		expect((result.details ?? {}).blockIds).toEqual([1]);
+	});
+
+	it("unwraps params nested as an arguments object", async () => {
+		const host = fakeHost();
+		seedIds(host);
+		const [moltTool] = createTools(host, host.state);
+		const result = await moltTool.execute("t1", {
+			arguments: { topic: "Vision provider switch", ranges: [{ startId: "m001", endId: "m005", summary: "s" }] },
+		});
+		expect((result.details ?? {}).blockIds).toEqual([1]);
+	});
+
+	it("rejects an unparseable arguments string", async () => {
+		const host = fakeHost();
+		seedIds(host);
+		const [moltTool] = createTools(host, host.state);
+		await expect(moltTool.execute("t1", { arguments: "{not json" })).rejects.toThrow(/could not parse/);
+	});
+
+	it("reports missing topic/ranges when nothing arrives", async () => {
+		const host = fakeHost();
+		seedIds(host);
+		const [moltTool] = createTools(host, host.state);
+		await expect(moltTool.execute("t1", {})).rejects.toThrow(/topic: required/);
+	});
+
+	it("unwraps a nested hash for molt_expand", async () => {
+		const host = fakeHost();
+		const [, expandTool] = createTools(host, host.state);
+		const result = await expandTool.execute("t1", { arguments: JSON.stringify({ hash: "deadbeef".repeat(3) }) });
+		expect(result.content[0].text).toContain("no archived original for hash");
+	});
+});
