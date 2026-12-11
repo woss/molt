@@ -6,6 +6,7 @@ import { complete } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { MOLT_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT } from "../core/prompt.ts";
 import { cacheEconomics } from "../core/telemetry.ts";
+import { pickKeyedModel } from "../core/model.ts";
 import {
 	createInputFingerprint,
 	createState,
@@ -181,11 +182,22 @@ export function createOmp(pi: ExtensionAPI): { adapter: HostAdapter; summarizer:
 		async callModel(modelId, input) {
 			const ctx = latestCtx;
 			if (!ctx) throw new Error("molt: no session context for summarizer");
-			// Resolution fallback chain: configured id → current session model.
-			const model =
-				(await ctx.models.resolve(modelId)) ?? (await ctx.models.resolve("current")) ?? ctx.models.current();
+			// Resolution fallback chain: configured id → current session model,
+			// skipping any model the host has no key for (provider switches strand
+			// role targets like @smol → opencode-zen while the session runs elsewhere).
+			const model = pickKeyedModel(
+				[
+					(await ctx.models.resolve(modelId)) ?? undefined,
+					(await ctx.models.resolve("current")) ?? undefined,
+					ctx.models.current(),
+				],
+				(m) => ctx.models.getApiKey?.(m),
+			);
 			if (!model) throw new Error(`molt: model ${modelId} not resolvable`);
 			const apiKey = ctx.models.getApiKey?.(model) ?? undefined;
+			if (apiKey === undefined && ctx.models.getApiKey) {
+				adapter.log?.("warn", `molt: summarizer model ${modelId} has no API key; auto-molt will fail`);
+			}
 			const response = await complete(
 				model,
 				{

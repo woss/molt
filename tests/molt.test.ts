@@ -7,6 +7,7 @@ import {
 	type MoltState,
 } from "../src/core/state.ts";
 import { createBlocks, createTools } from "../src/core/tools.ts";
+import { pickKeyedModel } from "../src/core/model.ts";
 import type { HostAdapter } from "../src/types.ts";
 import { recordUsage, cacheEconomics, projectBustCostUsd } from "../src/core/telemetry.ts";
 import { shouldAutoMolt, DEFAULT_CONFIG, type MoltConfig } from "../src/core/scheduler.ts";
@@ -435,5 +436,28 @@ describe("deepseek nested-arguments wrapper", () => {
 		const [, expandTool] = createTools(host, host.state);
 		const result = await expandTool.execute("t1", { arguments: JSON.stringify({ hash: "deadbeef".repeat(3) }) });
 		expect(result.content[0].text).toContain("no archived original for hash");
+	});
+});
+
+describe("summarizer model selection", () => {
+	const a = { id: "opencode-zen/gpt-6-luna" };
+	const b = { id: "opencode-go/glm-5.3-flash" };
+
+	it("skips a resolved model the host has no key for", () => {
+		const keyed = (m: { id: string }) => (m.id.startsWith("opencode-go/") ? "sk-live" : undefined);
+		expect(pickKeyedModel([a, b], keyed)).toBe(b);
+	});
+
+	it("keeps the first candidate when it is keyed", () => {
+		const keyed = (m: { id: string }) => (m.id.startsWith("opencode-go/") ? "sk-live" : undefined);
+		expect(pickKeyedModel([b, a], keyed)).toBe(b);
+	});
+
+	it("falls back to the first resolvable model when nothing is keyed", () => {
+		expect(pickKeyedModel([a, b], () => undefined)).toBe(a);
+	});
+
+	it("ignores key lookup when the host exposes none", () => {
+		expect(pickKeyedModel([undefined, a])).toBe(a);
 	});
 });
