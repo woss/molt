@@ -4,7 +4,7 @@
 import { persistOriginal } from "./archive.ts";
 import { CONTEXT_SOFT_NUDGE, CONTEXT_STRONG_NUDGE, ITERATION_NUDGE, TURN_NUDGE } from "./prompt.ts";
 import { loadConfig, shouldAutoMolt, type MoltConfig } from "./scheduler.ts";
-import { type MoltState, type ToolRecord } from "./state.ts";
+import { type MoltState } from "./state.ts";
 import {
 	applyPruning,
 	collectRangeMessages,
@@ -52,7 +52,8 @@ export function molt(adapter: HostAdapter, summarizer?: Summarizer): void {
 		const pruned = applyPruning(messages, state, config.protectTurns);
 		const tokensAfter = pruned.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
 
-		// Append-only per-pass metric row: the transform's one-time shrink, this request.
+		// Per-pass context shrink telemetry (includes re-applied pruning each request);
+		// one-time savings are counted on block creation, not here.
 		const passSaved = tokensBefore - tokensAfter;
 		if (passSaved > 0) {
 			adapter.appendMetric({
@@ -103,14 +104,17 @@ export function molt(adapter: HostAdapter, summarizer?: Summarizer): void {
 	async function runAutoMolt(toolCallIds: string[]): Promise<void> {
 		if (!summarizer) return;
 		const messages = adapter.sessionMessages();
-		const idTargets = toolCallIds
-			.map((id) => state.toolCalls.get(id))
-			.filter((r): r is ToolRecord => r !== undefined && r.timestamp > 0);
-		if (idTargets.length === 0) return;
-		const ranges = idTargets.map((r) => {
-			const msgId = findMessageIdByTimestamp(state, r.timestamp);
-			return { startId: msgId, endId: msgId };
+		// Resolve each tool call to its toolResult's injected id via toolCallId + timestamp;
+		// skip unresolved records — guessing an id would summarize the wrong range.
+		const ranges = toolCallIds.flatMap((toolCallId) => {
+			const msg = messages.find(
+				(m) => (m.role === "toolResult" || m.role === "bashExecution") && m.toolCallId === toolCallId,
+			);
+			const ts = msg?.timestamp;
+			const id = typeof ts === "number" ? state.messageIds.get(ts) : undefined;
+			return id ? [{ startId: id, endId: id }] : [];
 		});
+		if (ranges.length === 0) return;
 
 		const summary = await summarizeRanges({
 			ranges,
@@ -141,12 +145,4 @@ export function molt(adapter: HostAdapter, summarizer?: Summarizer): void {
 		});
 		adapter.log?.("info", `molt: auto-molted ${taggedRanges.length} range(s), archive hash ${hash}`);
 	}
-}
-
-function findMessageIdByTimestamp(state: MoltState, timestamp: number): string {
-	let best: { id: string; ts: number } | undefined;
-	for (const [id, ts] of state.messageIdSnapshot) {
-		if (ts === timestamp && (!best || ts < best.ts)) best = { id, ts };
-	}
-	return best?.id ?? "m001";
 }

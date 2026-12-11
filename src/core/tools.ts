@@ -104,6 +104,7 @@ export function createBlocks(
 
 		const anchorTimestamp = resolveAnchorTimestamp(endTimestamp, state);
 		const expandedSummary = expandBlockPlaceholders(range.summary, state);
+		const summaryTokens = estimateTokens(expandedSummary);
 		const block: CompressionBlock = {
 			id: state.nextBlockId++,
 			topic,
@@ -113,9 +114,11 @@ export function createBlocks(
 			anchorTimestamp,
 			active: true,
 			sourceTokens: Math.max(0, sourceTokens?.[i] ?? 0),
-			summaryTokenEstimate: estimateTokens(expandedSummary),
+			summaryTokenEstimate: summaryTokens,
 			createdAt: Date.now(),
 		};
+		// Counted exactly once, here — never per pass (applyCompressionBlocks re-splices every request).
+		state.tokensSaved += Math.max(0, block.sourceTokens - summaryTokens);
 		state.compressionBlocks.push(block);
 		blockIds.push(block.id);
 		expandedSummaries.push(expandedSummary);

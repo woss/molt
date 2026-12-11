@@ -158,12 +158,10 @@ export function createOmp(pi: ExtensionAPI): { adapter: HostAdapter; summarizer:
 			}
 		},
 		sessionMessages(): MoltMessage[] {
-			// pi session entries with `.messages` flattened to the branch's message list.
+			// pi session entries carry the message payload at `.message` (type "message" entries).
 			return (
-				latestCtx?.sessionManager
-					?.getBranch?.()
-					.filter((e: AnyMsg) => e.messages)
-					.flatMap((e: AnyMsg) => e.messages) ?? []
+				latestCtx?.sessionManager?.getBranch?.().flatMap((e: AnyMsg) => e.messages ?? (e.message ? [e.message] : [])) ??
+				[]
 			);
 		},
 		appendMetric(entry: MoltMetricEntry) {

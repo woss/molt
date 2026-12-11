@@ -156,7 +156,9 @@ export function deserializeMoltState(raw: unknown): Partial<MoltState> | undefin
 		messageIds: new Map(data.messageIds ?? []),
 		nextMessageId: data.nextMessageId ?? 1,
 		prunedToolIds: new Set(data.prunedToolIds ?? []),
-		tokensSaved: data.tokensSaved ?? 0,
+		// Recomputed from blocks, never trusted from disk: pre-2026-12 states persisted a
+		// per-pass counter inflated by re-application on every request.
+		tokensSaved: validBlocks.reduce((sum, b) => sum + Math.max(0, b.sourceTokens - b.summaryTokenEstimate), 0),
 		readRate: data.readRate ?? 0,
 		writeRate: data.writeRate ?? 0,
 		manualMode: data.manualMode ?? false,
