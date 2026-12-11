@@ -10,7 +10,12 @@ import { createBlocks, createTools } from "../src/core/tools.ts";
 import type { HostAdapter } from "../src/types.ts";
 import { recordUsage, cacheEconomics, projectBustCostUsd } from "../src/core/telemetry.ts";
 import { shouldAutoMolt, DEFAULT_CONFIG, type MoltConfig } from "../src/core/scheduler.ts";
-import { applyPruning, estimateRangeSourceTokens, repairOrphanedToolPairs } from "../src/core/splicer.ts";
+import {
+	applyPruning,
+	estimateRangeSourceTokens,
+	repairOrphanedToolPairs,
+	estimateTokens,
+} from "../src/core/splicer.ts";
 
 let ts = 1000;
 function userMsg(text: string): Record<string, any> {
@@ -239,9 +244,19 @@ describe("scheduler", () => {
 		expect(d.fire).toBe(false);
 	});
 
-	it("does not fire below maxContextPercent", () => {
+	it("fires on large stale candidate mass even below maxContextPercent (large-window sessions)", () => {
 		const econ = { readRate: 0.0000005, writeRate: 0.00000375 };
-		const d = shouldAutoMolt(firingState(30_000), base, econ, 100_000, 400_000, undefined);
+		const d = shouldAutoMolt(firingState(30_000), base, econ, 100_000, 400_000, {
+			cost: { input: 0.000001, output: 0.000003 },
+		});
+		expect(d.fire).toBe(true);
+	});
+
+	it("does not fire below maxContextPercent with small candidates", () => {
+		const econ = { readRate: 0.0000005, writeRate: 0.00000375 };
+		const d = shouldAutoMolt(firingState(5_000), base, econ, 100_000, 400_000, {
+			cost: { input: 0.000001, output: 0.000003 },
+		});
 		expect(d.fire).toBe(false);
 	});
 
@@ -307,6 +322,42 @@ describe("metrics", () => {
 		// Unknown ids mirror collectRangeMessages: empty interval → zero tokens.
 		const unknown = estimateRangeSourceTokens(messages, state, [{ startId: "m999", endId: "m999" }]);
 		expect(unknown[0]).toBe(0);
+	});
+});
+
+describe("savings accounting", () => {
+	function snapshotState(): MoltState {
+		const state = createState();
+		state.messageIdSnapshot.set("m001", 1000);
+		state.messageIdSnapshot.set("m009", 1008);
+		return state;
+	}
+
+	it("counts tokensSaved once per block, never per pass", () => {
+		const state = snapshotState();
+		const msgs = [
+			{ role: "user", content: "x".repeat(4000), timestamp: 1000 },
+			{ role: "assistant", content: [{ type: "text", text: "y".repeat(4000) }], timestamp: 1008 },
+		];
+		createBlocks("topic", [{ startId: "m001", endId: "m009", summary: "dense summary text" }], state, [1000]);
+		const once = state.tokensSaved;
+		expect(once).toBe(1000 - estimateTokens("dense summary text"));
+
+		// The regression that produced the inflated dashboard: re-running the transform
+		// on every request must not re-count the same block's savings.
+		applyPruning(msgs, state, 2);
+		applyPruning(msgs, state, 2);
+		expect(state.tokensSaved).toBe(once);
+	});
+
+	it("recomputes tokensSaved from blocks on restore instead of trusting the persisted counter", () => {
+		const state = snapshotState();
+		createBlocks("topic", [{ startId: "m001", endId: "m009", summary: "s" }], state, [500]);
+		const raw = serializeMoltState(state);
+		raw.tokensSaved = 999_999_999; // legacy per-pass inflation
+		const restored = deserializeMoltState(raw);
+		expect(restored?.tokensSaved).toBe(state.tokensSaved);
+		expect(state.tokensSaved).toBe(500); // summary "s" ≈ 0 tokens
 	});
 });
 

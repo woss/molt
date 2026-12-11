@@ -21,7 +21,10 @@ export const DEFAULT_CONFIG: MoltConfig = {
 	model: "@smol",
 };
 
-const PROTECTED_TOOLS = new Set(["molt_expand", "molt", "write", "edit"]);
+const PROTECTED_TOOLS: Record<string, true> = { molt_expand: true, molt: true, write: true, edit: true };
+
+/** Stale-candidate mass (tokens) that arms the scheduler even below maxContextPercent. */
+const AUTO_CANDIDATE_FLOOR_TOKENS = 20_000;
 
 export interface Range {
 	toolCallIds: string[];
@@ -85,7 +88,6 @@ export function shouldAutoMolt(
 	};
 	if (state.manualMode || !config.auto) return empty;
 	if (!contextWindow || contextWindow <= 0) return empty;
-	if (contextTokens / contextWindow <= config.maxContextPercent) return empty;
 
 	// Candidates: completed, non-protected tool results older than protectTurns,
 	// grouped into contiguous ranges capped at maxRangeTokens, largest first.
@@ -94,7 +96,7 @@ export function shouldAutoMolt(
 			(r) =>
 				r.tokenEstimate > 0 &&
 				r.timestamp > 0 &&
-				!PROTECTED_TOOLS.has(r.toolName) &&
+				!PROTECTED_TOOLS[r.toolName] &&
 				!state.prunedToolIds.has(r.toolCallId) &&
 				state.currentTurn - r.turnIndex >= config.protectTurns,
 		)
@@ -117,6 +119,11 @@ export function shouldAutoMolt(
 	if (ranges.length === 0) return empty;
 
 	const candidateTokens = ranges.reduce((sum, r) => sum + r.tokenEstimate, 0);
+	// Arm on stale-candidate mass as well as context share: in large-window sessions
+	// (1M+) stale output piles up far below 70% while still costing reads on every request.
+	const armed =
+		contextTokens / contextWindow > config.maxContextPercent || candidateTokens >= AUTO_CANDIDATE_FLOOR_TOKENS;
+	if (!armed) return empty;
 	const bustCost = projectBustCostUsd(contextTokens, economics);
 	const modelCost = resolvedModelCost?.cost;
 	const summarizerCostEstimate =

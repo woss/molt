@@ -132,9 +132,6 @@ function applyCompressionBlocks(messages: AnyMsg[], state: MoltState): AnyMsg[] 
 			}
 		} while (hi !== prevHi);
 
-		let removedTokens = 0;
-		for (let i = lo; i <= hi; i++) removedTokens += estimateMessageTokens(messages[i]);
-
 		messages.splice(lo, hi - lo + 1);
 
 		const syntheticMsg: AnyMsg = {
@@ -148,12 +145,8 @@ function applyCompressionBlocks(messages: AnyMsg[], state: MoltState): AnyMsg[] 
 			timestamp: Number.isFinite(block.anchorTimestamp) ? block.anchorTimestamp - 0.5 : block.endTimestamp + 0.5,
 		};
 
-		const addedTokens = estimateMessageTokens(syntheticMsg);
 		messages.push(syntheticMsg);
 		messages.sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
-
-		const saved = removedTokens - addedTokens;
-		if (saved > 0) state.tokensSaved += saved;
 	}
 	return messages;
 }
