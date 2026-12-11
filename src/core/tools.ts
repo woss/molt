@@ -16,6 +16,28 @@ function expandBlockPlaceholders(summary: string, state: MoltState): string {
 	});
 }
 
+/**
+ * Some models (deepseek via the text tool-call protocol) nest the real params
+ * inside an `arguments` key as a JSON string — OpenAI function-call shape.
+ * Unwraps that wrapper; explicit top-level fields win over nested ones.
+ */
+function unwrapNestedArgs(params: Record<string, unknown>): Record<string, unknown> {
+	const wrapped = params.arguments;
+	if (wrapped === undefined || wrapped === null) return params;
+	let inner: unknown = wrapped;
+	if (typeof inner === "string") {
+		try {
+			inner = JSON.parse(inner);
+		} catch {
+			throw new Error("arguments: could not parse JSON string — pass the params object directly");
+		}
+	}
+	if (inner === null || typeof inner !== "object" || Array.isArray(inner)) {
+		throw new Error("arguments: expected a JSON object of params");
+	}
+	return { ...(inner as Record<string, unknown>), ...params };
+}
+
 function unknownIdError(id: string, state: MoltState): Error {
 	const numericId = (s: string) => Number(/(\d+)/.exec(s)?.[1] ?? "0");
 	const known = [...state.messageIdSnapshot.keys()].sort((a, b) => numericId(a) - numericId(b));
@@ -136,32 +158,35 @@ export function createTools(host: HostAdapter, state: MoltState): MoltToolDef[] 
 			"Via bash: pass args as -j '<json>' (inline), @FILE, or - (stdin); " +
 			"-j requires the JSON inline, and strings must escape newlines as \\n.",
 		parameters: Type.Object({
-			topic: Type.String({ description: "Short label (3-5 words), e.g. 'Auth Exploration'" }),
-			ranges: Type.Union(
-				[
-					Type.Array(
-						Type.Object({
-							startId: Type.String({ description: "Message ID marking range start (m001, b2)" }),
-							endId: Type.String({ description: "Message ID marking range end (m042, b5)" }),
-							summary: Type.String({
-								description: "Exhaustive technical summary replacing all content in range",
+			topic: Type.Optional(Type.String({ description: "Short label (3-5 words), e.g. 'Auth Exploration'" })),
+			ranges: Type.Optional(
+				Type.Union(
+					[
+						Type.Array(
+							Type.Object({
+								startId: Type.String({ description: "Message ID marking range start (m001, b2)" }),
+								endId: Type.String({ description: "Message ID marking range end (m042, b5)" }),
+								summary: Type.String({
+									description: "Exhaustive technical summary replacing all content in range",
+								}),
 							}),
-						}),
-						{ description: "One or more ranges to molt" },
-					),
-					Type.String({ description: "JSON-encoded ranges array — prefer passing the array directly" }),
-				],
-				{ description: "One or more ranges to molt" },
+							{ description: "One or more ranges to molt" },
+						),
+						Type.String({ description: "JSON-encoded ranges array — prefer passing the array directly" }),
+					],
+					{ description: "One or more ranges to molt" },
+				),
 			),
 		}),
 		async execute(_toolCallId, params) {
-			const topic = params.topic;
+			const args = unwrapNestedArgs(params);
+			const topic = args.topic;
 			if (typeof topic !== "string" || topic.length === 0) {
 				throw new Error("topic: required non-empty string");
 			}
 			type MoltRange = { startId: string; endId: string; summary: string };
 			let requested: MoltRange[] = [];
-			const rawRanges = params.ranges;
+			const rawRanges = args.ranges;
 			if (typeof rawRanges === "string") {
 				try {
 					requested = JSON.parse(rawRanges) as MoltRange[];
@@ -171,6 +196,11 @@ export function createTools(host: HostAdapter, state: MoltState): MoltToolDef[] 
 			} else if (Array.isArray(rawRanges)) {
 				// Element shape is enforced by the tool schema at the harness boundary.
 				requested = rawRanges as MoltRange[];
+			}
+			if (requested.length === 0) {
+				throw new Error(
+					"ranges: required — array of {startId, endId, summary} (may arrive nested in an `arguments` JSON string)",
+				);
 			}
 			// Archive originals + embed the recall marker, same contract as runAutoMolt.
 			const messages = host.sessionMessages();
@@ -207,10 +237,13 @@ export function createTools(host: HostAdapter, state: MoltState): MoltToolDef[] 
 			"Retrieve the full original messages of a molted section by hash. " +
 			'Use the hash from "Expand originals: molt_expand hash=<hash>" markers in molted summaries.',
 		parameters: Type.Object({
-			hash: Type.String({ description: "24-char archive hash" }),
+			hash: Type.Optional(Type.String({ description: "24-char archive hash" })),
 		}),
 		async execute(_toolCallId, params) {
-			const { hash } = params as { hash: string };
+			const hash = unwrapNestedArgs(params).hash;
+			if (typeof hash !== "string" || hash.length === 0) {
+				throw new Error("hash: required 24-char archive hash");
+			}
 			try {
 				const original = await readFile(join(ARCHIVE_DIR, `${hash}.json`), "utf8");
 				return { content: [{ type: "text", text: original }] };
