@@ -18,7 +18,7 @@ flowchart TB
         E["context event"] --> F["splicer: splice compression blocks,<br>repair orphans, dedup, purge errors,<br>inject sticky mNNN ids"]
     end
     F --> G{"scheduler gate"}
-    G -- "context > 70%<br>AND net savings > $0" --> H["summarizer<br>(configurable model, default @smol)"]
+    G -- "context > 70% or candidates ≥ 20k,<br>net savings > $0" --> H["summarizer<br>(configurable model, default @smol)"]
     G -- gate fails --> F
     H --> I["persistOriginal()<br>~/.omp/agent/molt-archive/&lt;hash&gt;.json"]
     H --> J["CompressionBlock bN"]
@@ -34,12 +34,12 @@ molt never blocks a turn. The scheduler runs off-band (managed async): when the 
 Rewriting context busts the provider's prompt cache once. molt schedules that bust only when it pays for itself:
 
 ```
-projectSavingsUsd = candidateTokens × cacheReadRate
+projectSavingsUsd = candidateTokens × cacheReadRate × SAVINGS_HORIZON (50 requests)
                   − contextTokens × (cacheWriteRate − cacheReadRate)
-                  − summarizerCostEstimate
+                  − summarizerCostEstimate (1000 × input rate + 600 × output rate)
 ```
 
-Fire requires **all** of: auto mode on, context usage above `maxContextPercent` (default 0.70), stale candidates outside the protected turn window, and `projectSavingsUsd > 0` (or unknown pricing with >20k candidate tokens). This is the only policy in the codebase — no adaptive thresholds.
+The gate **arms** when context usage exceeds `maxContextPercent` (default 0.70) _or_ stale candidate mass reaches 20k tokens — large-window sessions (1M+) accumulate worth-molting history far below 70%. Once armed, it fires when **all** of: auto mode on, stale candidates outside the protected turn window exist, and `projectSavingsUsd > 0` (or unknown pricing with >20k candidate tokens). This is the only policy in the codebase — no adaptive thresholds.
 
 ### Splice pipeline
 
@@ -75,6 +75,89 @@ Disable your structural compressor after parity (e.g. `omp plugin disable omp-he
 | `protectTurns`      | `2`       | tool outputs younger than this are never candidates      |
 | `maxRangeTokens`    | `20000`   | max estimated tokens per summarized range                |
 | `model`             | `"@smol"` | summarizer model spec, resolved via `ctx.models.resolve` |
+
+## How molt works, end to end
+
+### 1. Session lifecycle — one request
+
+Every request flows through the omp extension hooks. molt never blocks: the transform is synchronous but cheap (string estimates, no model calls), and the scheduler runs off-band.
+
+```mermaid
+sequenceDiagram
+    participant Model as Model / API
+    participant Hooks as omp hooks
+    participant Splice as Splicer (transform)
+    participant Sched as Scheduler (policy)
+    participant Sum as Summarizer (@smol)
+
+    Model->>Hooks: request N starts
+    Hooks->>Splice: "context" event (full message list)
+    Splice->>Splice: splice active blocks, dedup,<br>purge errors, inject mNNN ids
+    Splice-->>Hooks: pruned message list (sent upstream)
+    Hooks->>Sched: context tokens / window / model cost
+    Sched->>Sched: arm? (context > 70% or candidates ≥ 20k)<br>economics? (net savings > $0)
+    Sched-->>Sum: fire → summarize candidate ranges (async, off-band)
+    Sum-->>Hooks: CompressionBlock bN (applies on request N+1)
+    Model->>Hooks: response (message_end)
+    Hooks->>Hooks: telemetry: real spend, cache tokens<br>persist molt-state on agent_end
+```
+
+Key property: blocks created during request N splice into the request N+1 context — the current request is never delayed or mutated mid-flight.
+
+### 2. Per-pass transform (what every request sees)
+
+Runs in fixed order on a clone of the message list; idempotent across passes:
+
+```mermaid
+flowchart TB
+    A["clone messages"] --> B["apply compression blocks<br>splice molted ranges, insert synthetic summaries<br>assistant/toolCall/toolResult groups kept atomic"]
+    B --> C["repair orphaned pairs<br>drop toolResults without their toolCall, and vice versa"]
+    C --> D["dedup tool results<br>same tool + same input fingerprint → older copies pruned<br>(molt, molt_expand, write, edit protected)"]
+    D --> E["purge stale errors<br>isError results older than protectTurns"]
+    E --> F["apply pruning<br>pruned outputs replaced in place:<br>'[Output removed — duplicate of a later identical call]'"]
+    F --> G["inject sticky mNNN ids<br>ids keyed by message timestamp —<br>stable across passes, even after splices"]
+```
+
+### 3. The scheduler's decision
+
+```mermaid
+flowchart TB
+    S["auto mode on?"] -- no --> OFF["model-invoked only<br>(molt tool)"]
+    S -- yes --> C{"stale candidates?<br>completed, non-protected tool results<br>older than protectTurns"}
+    C -- none --> OFF
+    C -- yes --> ARM{"armed?"}
+    ARM -- "context > 70% of window" --> ECON
+    ARM -- "candidate mass ≥ 20k tokens" --> ECON
+    ARM -- neither --> OFF
+    ECON{"projectSavingsUsd > 0?"} -- yes --> FIRE["summarize ranges off-band<br>archive originals → hash<br>push block bN for next pass"]
+    ECON -- "no (rates known)" --> OFF
+    ECON -- "rates unknown" --> FB{"candidates > 20k?"} -- yes --> FIRE
+    FB -- no --> OFF
+```
+
+Candidate ranges are built largest-first, capped at `maxRangeTokens` (20k) per range. `SAVINGS_HORIZON = 50` requests: the bust is paid once, candidate savings recur — the horizon is what makes the one-time cache bust ever beatable.
+
+### 4. Where every number comes from (savings accounting)
+
+| Number                                      | Counted at                                                             | Counted how often                                              |
+| ------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `block.savedTokens` (metric row)            | block creation: `sourceTokens − summaryTokens`                         | **once per block**                                             |
+| `state.tokensSaved` (feeds dashboard/popup) | block creation, accumulated; recomputed from blocks on session restore | **once per block**                                             |
+| `pass.savedTokens` (metric row)             | every context event: `tokensBefore − tokensAfter`                      | every request — telemetry only, never accumulated into savings |
+| `realSpendUsd`, cache tokens                | every finalized assistant message (`message_end`)                      | once per request, from provider usage                          |
+
+Savings are counted exactly once — at block creation. The per-pass shrink is deliberately _not_ accumulated: the same active blocks re-splice on every request, and re-counting them is how savings counters inflate ~100×.
+
+### 5. State & storage
+
+| Artifact                                                    | Where                                                 | Survives restarts |
+| ----------------------------------------------------------- | ----------------------------------------------------- | ----------------- |
+| `molt-state` — blocks, `messageIds` (ts→mNNN), spend, rates | omp session entry stream (`appendEntry`)              | yes, per session  |
+| `molt-metric` — append-only `block`/`pass` rows             | omp session entry stream                              | yes, per session  |
+| Originals archive — `&lt;sha256-24&gt;.json` per molt       | `~/.omp/agent/molt-archive/`                          | yes, all sessions |
+| Dashboards                                                  | read the counters above (server RPC or omp dashboard) | —                 |
+
+Message identity is the load-bearing detail: the model references ranges by `mNNN`, ids map to message timestamps, blocks splice by timestamp intervals, and `molt_expand` retrieves by archive hash. Ids are sticky — a splice never shifts the ids of surviving messages, so deferred references stay valid.
 
 ## Tools & commands
 
