@@ -23,8 +23,12 @@ export const DEFAULT_CONFIG: MoltConfig = {
 
 const PROTECTED_TOOLS: Record<string, true> = { molt_expand: true, molt: true, write: true, edit: true };
 
-/** Stale-candidate mass (tokens) that arms the scheduler even below maxContextPercent. */
-const AUTO_CANDIDATE_FLOOR_TOKENS = 20_000;
+/**
+ * Stale-candidate mass (tokens) worth one summarizer call. Real sessions plateau
+ * below 20k (dedup/error purge consume most stale output), so the old 20k line
+ * left the gate permanently shut; the net-savings test is what prevents unprofitable molts.
+ */
+const AUTO_CANDIDATE_FLOOR_TOKENS = 10_000;
 
 export interface Range {
 	toolCallIds: string[];
@@ -113,6 +117,7 @@ export function shouldAutoMolt(
 			currentTokens = record.tokenEstimate;
 		} else {
 			current.toolCallIds.push(record.toolCallId);
+			current.tokenEstimate += record.tokenEstimate;
 			currentTokens += record.tokenEstimate;
 		}
 	}
@@ -123,7 +128,8 @@ export function shouldAutoMolt(
 	// (1M+) stale output piles up far below 70% while still costing reads on every request.
 	const armed =
 		contextTokens / contextWindow > config.maxContextPercent || candidateTokens >= AUTO_CANDIDATE_FLOOR_TOKENS;
-	if (!armed) return empty;
+	// Keep the candidate mass visible in telemetry even when the gate stays shut.
+	if (!armed) return { ...empty, economics, candidateTokens };
 	const bustCost = projectBustCostUsd(contextTokens, economics);
 	const modelCost = resolvedModelCost?.cost;
 	const summarizerCostEstimate =
@@ -137,7 +143,8 @@ export function shouldAutoMolt(
 		candidateTokens * economics.readRate * SAVINGS_HORIZON_REQUESTS - bustCost - summarizerCostEstimate;
 
 	const fire =
-		projectSavingsUsd > 0 || (economics.readRate === 0 && economics.writeRate === 0 && candidateTokens > 20_000);
+		projectSavingsUsd > 0 ||
+		(economics.readRate === 0 && economics.writeRate === 0 && candidateTokens >= AUTO_CANDIDATE_FLOOR_TOKENS);
 
 	return { fire, candidateRanges: fire ? ranges : [], economics, candidateTokens, projectSavingsUsd };
 }

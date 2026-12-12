@@ -7,12 +7,18 @@
  * provider switch; without this every auto-molt dies in complete() with
  * "No API key" and the session silently saves nothing. Falls back to the first
  * resolvable candidate so the original error still surfaces when none is keyed.
+ *
+ * The host registry resolves keys asynchronously (auth cascade / OAuth refresh),
+ * so the lookup is awaited.
  */
-export function pickKeyedModel<T>(
+export async function pickKeyedModel<T>(
 	candidates: Array<T | undefined>,
-	getApiKey?: (model: T) => string | undefined,
-): T | undefined {
+	getApiKey?: (model: T) => string | undefined | Promise<string | undefined>,
+): Promise<T | undefined> {
 	const present = candidates.filter((m): m is T => m !== undefined);
 	if (!getApiKey) return present[0];
-	return present.find((m) => getApiKey(m) !== undefined) ?? present[0];
+	for (const model of present) {
+		if ((await getApiKey(model)) !== undefined) return model;
+	}
+	return present[0];
 }

@@ -39,7 +39,7 @@ export function createOmp(pi: ExtensionAPI): { adapter: HostAdapter; summarizer:
 
 	// ── session lifecycle: restore + persist (host-specific) ────────────────
 	pi.on("session_start", async (_event, ctx) => {
-		if (ctx?.hasUI) latestCtx = ctx;
+		latestCtx = ctx;
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if ((entry as AnyMsg).type === "custom" && (entry as AnyMsg).customType === "molt-state") {
 				const restored = deserializeMoltState((entry as AnyMsg).data);
@@ -100,8 +100,10 @@ export function createOmp(pi: ExtensionAPI): { adapter: HostAdapter; summarizer:
 
 	// ── message_end: real spend (main session assistant messages only) ──────
 	pi.on("message_end", async (event, ctx) => {
-		if (!ctx?.hasUI || (event.message as AnyMsg)?.role !== "assistant") return;
-		if (ctx?.hasUI) latestCtx = ctx;
+		latestCtx = ctx;
+		// Spend telemetry is main-session only; headless drivers still keep latestCtx
+		// so sessionMessages() resolves ids for auto-molt.
+		if (!ctx.hasUI || (event.message as AnyMsg)?.role !== "assistant") return;
 		const message = event.message as AnyMsg;
 		const usage = message?.usage;
 		const asNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -119,7 +121,7 @@ export function createOmp(pi: ExtensionAPI): { adapter: HostAdapter; summarizer:
 
 	// ── context: bridge the pre-send splice point to the engine ─────────────
 	pi.on("context", async (event, ctx) => {
-		if (ctx?.hasUI) latestCtx = ctx;
+		latestCtx = ctx;
 		const usage = ctx.getContextUsage();
 		const result = contextSink
 			? await contextSink({
@@ -183,39 +185,47 @@ export function createOmp(pi: ExtensionAPI): { adapter: HostAdapter; summarizer:
 			// Resolution fallback chain: configured id → current session model,
 			// skipping any model the host has no key for (provider switches strand
 			// role targets like @smol → opencode-zen while the session runs elsewhere).
-			const model = pickKeyedModel(
+			// Keys live on the model registry (async auth cascade), not on ctx.models.
+			const model = await pickKeyedModel(
 				[
 					(await ctx.models.resolve(modelId)) ?? undefined,
 					(await ctx.models.resolve("current")) ?? undefined,
 					ctx.models.current(),
 				],
-				(m) => ctx.models.getApiKey?.(m),
+				(m) => ctx.modelRegistry?.getApiKey?.(m),
 			);
 			if (!model) throw new Error(`molt: model ${modelId} not resolvable`);
-			const apiKey = ctx.models.getApiKey?.(model) ?? undefined;
-			if (apiKey === undefined && ctx.models.getApiKey) {
+			const apiKey = await ctx.modelRegistry?.getApiKey?.(model);
+			if (apiKey === undefined) {
 				adapter.log?.("warn", `molt: summarizer model ${modelId} has no API key; auto-molt will fail`);
 			}
+			// opencode routes by session; its Go endpoint 400s without this header,
+			// which the host adds for session requests but not for direct complete().
+			const provider: string = model.provider ?? "";
+			const headers = provider.startsWith("opencode")
+				? { "x-opencode-session": ctx.sessionManager.getSessionId() }
+				: undefined;
 			const response = await complete(
 				model,
 				{
 					systemPrompt: [SUMMARIZER_SYSTEM_PROMPT],
 					messages: [{ role: "user", content: [{ type: "text", text: input }], timestamp: Date.now() }],
 				},
-				{ apiKey, maxTokens: 4096, temperature: 0 },
+				{ apiKey, maxTokens: 4096, temperature: 0, headers },
 			);
 			if (response.errorMessage) throw new Error(`molt: summarizer error: ${response.errorMessage}`);
-			return extractOutputText(response as unknown as { output: unknown });
+			return extractOutputText(response);
 		},
 	};
 
 	return { adapter, summarizer };
 }
 
-function extractOutputText(response: { output: unknown }): string {
-	if (typeof response.output === "string") return response.output;
-	if (Array.isArray(response.output)) {
-		return response.output
+/** AssistantMessage carries its reply in `content` (TextContent parts), not `output`. */
+function extractOutputText(response: { content?: unknown }): string {
+	if (typeof response.content === "string") return response.content;
+	if (Array.isArray(response.content)) {
+		return response.content
 			.map((p: any) => (p && typeof p === "object" && typeof (p as AnyMsg).text === "string" ? (p as AnyMsg).text : ""))
 			.join("");
 	}

@@ -317,7 +317,10 @@ export function applyPruning(messages: AnyMsg[], state: MoltState, protectTurns:
 		return clone;
 	});
 
-	state.currentTurn = msgs.filter((m) => m.role === "user").length;
+	// A "turn" is one assistant reply plus its tool batch, not a user message:
+	// agentic sessions run hundreds of tool calls inside a single user message,
+	// so counting user messages protected the whole run and nothing ever aged out.
+	state.currentTurn = msgs.filter((m) => m.role === "assistant").length;
 
 	applyCompressionBlocks(msgs, state);
 	repairOrphanedToolPairs(msgs);

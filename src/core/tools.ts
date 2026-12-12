@@ -125,6 +125,9 @@ export function createBlocks(
 		}
 
 		const anchorTimestamp = resolveAnchorTimestamp(endTimestamp, state);
+		if (typeof range.summary !== "string" || range.summary.trim().length === 0) {
+			throw new Error(`Range "${range.startId}..${range.endId}": summary must be a non-empty string`);
+		}
 		const expandedSummary = expandBlockPlaceholders(range.summary, state);
 		const summaryTokens = estimateTokens(expandedSummary);
 		const block: CompressionBlock = {
@@ -204,6 +207,18 @@ export function createTools(host: HostAdapter, state: MoltState): MoltToolDef[] 
 				throw new Error(
 					"ranges: required — array of {startId, endId, summary} (may arrive nested in an `arguments` JSON string)",
 				);
+			}
+			// Some models put one summary at the top level and leave the per-range
+			// field out (deepseek text tool calls). Apply it to bare ranges instead
+			// of template-stringifying `undefined` into the block.
+			const fallbackSummary = typeof args.summary === "string" ? args.summary : "";
+			requested = requested.map((r) => ({
+				startId: String(r?.startId ?? ""),
+				endId: String(r?.endId ?? ""),
+				summary: typeof r?.summary === "string" && r.summary.trim().length > 0 ? r.summary : fallbackSummary,
+			}));
+			if (requested.some((r) => r.summary.trim().length === 0)) {
+				throw new Error("ranges: every range needs a non-empty summary (or one top-level summary for all ranges)");
 			}
 			// Archive originals + embed the recall marker, same contract as runAutoMolt.
 			const messages = host.sessionMessages();
