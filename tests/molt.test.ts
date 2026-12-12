@@ -11,6 +11,7 @@ import { pickKeyedModel } from "../src/core/model.ts";
 import type { HostAdapter } from "../src/types.ts";
 import { recordUsage, cacheEconomics, projectBustCostUsd } from "../src/core/telemetry.ts";
 import { shouldAutoMolt, DEFAULT_CONFIG, type MoltConfig } from "../src/core/scheduler.ts";
+import { summarizeRanges } from "../src/core/summarizer.ts";
 import {
 	applyPruning,
 	estimateRangeSourceTokens,
@@ -153,6 +154,27 @@ describe("splicer", () => {
 		expect((results[1]!.content as any[])[0]!.text).toBe("same output");
 	});
 
+	it("counts assistant replies as turns, so one long user turn still ages candidates out", () => {
+		const state = createState();
+		const messages = [
+			userMsg("one long task"),
+			assistantWithToolCall("t1"),
+			toolResult("t1", "a".repeat(400)),
+			assistantWithToolCall("t2"),
+			toolResult("t2", "b".repeat(400)),
+			assistantWithToolCall("t3"),
+			toolResult("t3", "c".repeat(400)),
+		];
+		applyPruning(messages, state, 2);
+		expect(state.currentTurn).toBe(3);
+		// The first tool batch is two assistant replies old → stale; context is 5%.
+		record(state, "t1", 0, 20_000, "bash");
+		const d = shouldAutoMolt(state, { ...DEFAULT_CONFIG }, { readRate: 1e-6, writeRate: 3e-6 }, 50_000, 1_000_000, {
+			cost: { input: 1e-7, output: 6e-7 },
+		});
+		expect(d.fire).toBe(true);
+	});
+
 	it("purges old error outputs after protectTurns", () => {
 		const state = createState();
 		state.currentTurn = 5;
@@ -172,6 +194,25 @@ describe("splicer", () => {
 });
 
 describe("state round-trip", () => {
+	it("deactivates a block whose summary is the literal undefined", () => {
+		const state = createState();
+		state.compressionBlocks.push({
+			id: 1,
+			topic: "t",
+			summary: "undefined\n\nExpand originals: molt_expand hash=abc",
+			startTimestamp: 1,
+			endTimestamp: 2,
+			anchorTimestamp: Infinity,
+			active: true,
+			sourceTokens: 500,
+			summaryTokenEstimate: 4,
+			createdAt: 4,
+		});
+		const restored = deserializeMoltState(JSON.parse(JSON.stringify(serializeMoltState(state))))!;
+		expect(restored.compressionBlocks?.[0]?.active).toBe(false);
+		expect(restored.tokensSaved).toBe(0);
+	});
+
 	it("preserves blocks incl. anchorTimestamp Infinity", () => {
 		const state = createState();
 		state.compressionBlocks.push({
@@ -239,6 +280,25 @@ describe("scheduler", () => {
 		expect(d.candidateRanges.length).toBeGreaterThan(0);
 	});
 
+	it("counts every record in a grouped range, not just each range's first", () => {
+		const state = createState();
+		state.currentTurn = 10;
+		for (let i = 0; i < 8; i++) record(state, `t${i}`, 0, 3000, "bash");
+		const d = shouldAutoMolt(state, { ...DEFAULT_CONFIG }, { readRate: 0, writeRate: 0 }, 50_000, 1_000_000, undefined);
+		// 8 x 3000 tokens split into two ranges (20000 cap); the old code reported 2 x 3000.
+		expect(d.candidateTokens).toBe(24_000);
+		expect(d.fire).toBe(true);
+	});
+
+	it("reports candidate mass even when the gate stays shut", () => {
+		const state = createState();
+		state.currentTurn = 10;
+		for (let i = 0; i < 2; i++) record(state, `t${i}`, 0, 3000, "bash");
+		const d = shouldAutoMolt(state, { ...DEFAULT_CONFIG }, { readRate: 0, writeRate: 0 }, 50_000, 1_000_000, undefined);
+		expect(d.fire).toBe(false);
+		expect(d.candidateTokens).toBe(6000);
+	});
+
 	it("does not fire with zero cache rates and 5k candidates", () => {
 		const econ = { readRate: 0, writeRate: 0 };
 		const d = shouldAutoMolt(firingState(5_000), base, econ, 200_000, 400_000, undefined);
@@ -251,6 +311,16 @@ describe("scheduler", () => {
 			cost: { input: 0.000001, output: 0.000003 },
 		});
 		expect(d.fire).toBe(true);
+	});
+
+	it("fires at 10k+ candidate mass below 70% share when cache writes are free", () => {
+		// Real 1M-window sessions plateau around 12-16k candidates with cacheWrite 0.
+		const econ = { readRate: 0.03, writeRate: 0 };
+		const d = shouldAutoMolt(firingState(12_000, 40), base, econ, 228_000, 1_000_000, {
+			cost: { input: 0.15, output: 0.5 },
+		});
+		expect(d.fire).toBe(true);
+		expect(d.candidateTokens).toBe(12_000);
 	});
 
 	it("does not fire below maxContextPercent with small candidates", () => {
@@ -468,6 +538,30 @@ describe("deepseek nested-arguments wrapper", () => {
 		expect((result.details ?? {}).blockIds).toEqual([1]);
 	});
 
+	it("applies one top-level summary to bare ranges (deepseek text tool calls)", async () => {
+		const host = fakeHost();
+		seedIds(host);
+		const [moltTool] = createTools(host, host.state);
+		await moltTool.execute("t1", {
+			arguments: JSON.stringify({
+				topic: "Vision provider switch",
+				ranges: [{ startId: "m001", endId: "m005" }],
+				summary: "the real summary",
+			}),
+		});
+		expect(host.state.compressionBlocks[0]?.summary).toContain("the real summary");
+		expect(host.state.compressionBlocks[0]?.summary).not.toContain("undefined");
+	});
+
+	it("rejects ranges that carry no summary at all", async () => {
+		const host = fakeHost();
+		seedIds(host);
+		const [moltTool] = createTools(host, host.state);
+		await expect(moltTool.execute("t1", { topic: "t", ranges: [{ startId: "m001", endId: "m005" }] })).rejects.toThrow(
+			/non-empty summary/,
+		);
+	});
+
 	it("rejects an unparseable arguments string", async () => {
 		const host = fakeHost();
 		seedIds(host);
@@ -490,25 +584,110 @@ describe("deepseek nested-arguments wrapper", () => {
 	});
 });
 
+describe("summarizer output validation", () => {
+	it("retries when the summarizer drops a requested range", async () => {
+		const state = createState();
+		state.messageIdSnapshot.set("m001", 1000);
+		state.messageIdSnapshot.set("m002", 2000);
+		const replies = [
+			JSON.stringify({ topic: "t", ranges: [{ startId: "m001", endId: "m001", summary: "a" }] }),
+			JSON.stringify({
+				topic: "t",
+				ranges: [
+					{ startId: "m001", endId: "m001", summary: "a" },
+					{ startId: "m002", endId: "m002", summary: "b" },
+				],
+			}),
+		];
+		let calls = 0;
+		const result = await summarizeRanges({
+			ranges: [
+				{ startId: "m001", endId: "m001" },
+				{ startId: "m002", endId: "m002" },
+			],
+			messages: [],
+			state,
+			callModel: async () => replies[calls++]!,
+		});
+		expect(calls).toBe(2);
+		expect(result.ranges).toHaveLength(2);
+	});
+
+	it("fails after a second incomplete reply instead of molting part of the candidates", async () => {
+		const state = createState();
+		state.messageIdSnapshot.set("m001", 1000);
+		state.messageIdSnapshot.set("m002", 2000);
+		const partial = JSON.stringify({ topic: "t", ranges: [{ startId: "m001", endId: "m001", summary: "a" }] });
+		await expect(
+			summarizeRanges({
+				ranges: [
+					{ startId: "m001", endId: "m001" },
+					{ startId: "m002", endId: "m002" },
+				],
+				messages: [],
+				state,
+				callModel: async () => partial,
+			}),
+		).rejects.toThrow(/1\/2 range/);
+	});
+
+	it("retries a non-JSON reply once with the rejection reason", async () => {
+		const state = createState();
+		state.messageIdSnapshot.set("m001", 1000);
+		const replies = [
+			"I cannot help with that.",
+			JSON.stringify({ topic: "t", ranges: [{ startId: "m001", endId: "m001", summary: "a" }] }),
+		];
+		let calls = 0;
+		const result = await summarizeRanges({
+			ranges: [{ startId: "m001", endId: "m001" }],
+			messages: [],
+			state,
+			callModel: async () => replies[calls++]!,
+		});
+		expect(calls).toBe(2);
+		expect(result.ranges[0]!.summary).toBe("a");
+	});
+
+	it("rejects an empty range summary instead of storing an empty block", async () => {
+		const state = createState();
+		state.messageIdSnapshot.set("m001", 1000);
+		await expect(
+			summarizeRanges({
+				ranges: [{ startId: "m001", endId: "m001" }],
+				messages: [],
+				state,
+				callModel: async () =>
+					JSON.stringify({ topic: "t", ranges: [{ startId: "m001", endId: "m001", summary: "  " }] }),
+			}),
+		).rejects.toThrow(/empty summary/);
+	});
+});
+
 describe("summarizer model selection", () => {
 	const a = { id: "opencode-zen/gpt-6-luna" };
 	const b = { id: "opencode-go/glm-5.3-flash" };
 
-	it("skips a resolved model the host has no key for", () => {
+	it("skips a resolved model the host has no key for", async () => {
 		const keyed = (m: { id: string }) => (m.id.startsWith("opencode-go/") ? "sk-live" : undefined);
-		expect(pickKeyedModel([a, b], keyed)).toBe(b);
+		expect(await pickKeyedModel([a, b], keyed)).toBe(b);
 	});
 
-	it("keeps the first candidate when it is keyed", () => {
+	it("keeps the first candidate when it is keyed", async () => {
 		const keyed = (m: { id: string }) => (m.id.startsWith("opencode-go/") ? "sk-live" : undefined);
-		expect(pickKeyedModel([b, a], keyed)).toBe(b);
+		expect(await pickKeyedModel([b, a], keyed)).toBe(b);
 	});
 
-	it("falls back to the first resolvable model when nothing is keyed", () => {
-		expect(pickKeyedModel([a, b], () => undefined)).toBe(a);
+	it("awaits an async registry lookup", async () => {
+		const keyed = async (m: { id: string }) => (m.id.startsWith("opencode-go/") ? "sk-live" : undefined);
+		expect(await pickKeyedModel([a, b], keyed)).toBe(b);
 	});
 
-	it("ignores key lookup when the host exposes none", () => {
-		expect(pickKeyedModel([undefined, a])).toBe(a);
+	it("falls back to the first resolvable model when nothing is keyed", async () => {
+		expect(await pickKeyedModel([a, b], () => undefined)).toBe(a);
+	});
+
+	it("ignores key lookup when the host exposes none", async () => {
+		expect(await pickKeyedModel([undefined, a])).toBe(a);
 	});
 });

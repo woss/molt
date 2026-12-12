@@ -46,6 +46,18 @@ export interface ContextEventResult {
 export type MoltMetricEntry =
 	| { kind: "pass"; ts: number; tokensBefore: number; tokensAfter: number; savedTokens: number; activeBlocks: number }
 	| {
+			kind: "gate";
+			ts: number;
+			contextTokens: number;
+			contextWindow: number;
+			candidateTokens: number;
+			projectSavingsUsd: number;
+			fire: boolean;
+			/** Tool records held and the assistant-turn counter they age against. */
+			records: number;
+			turn: number;
+	  }
+	| {
 			kind: "block";
 			ts: number;
 			blockIds?: number[];

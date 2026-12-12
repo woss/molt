@@ -69,9 +69,24 @@ export function molt(adapter: HostAdapter, summarizer?: Summarizer): void {
 		const tokens = event.tokens ?? 0;
 		const economics = cacheEconomics(event.modelCost);
 
-		if (!state.manualMode && event.contextWindow && !autoMoltInFlight) {
+		if (!state.manualMode && !autoMoltInFlight) {
 			const decision = shouldAutoMolt(state, config, economics, tokens, event.contextWindow, event.modelCost);
-			if (decision.fire && decision.candidateRanges.length > 0) {
+			// Report the decision whenever it was evaluated, and whenever the host
+			// withheld usage (no window → candidates cannot be priced).
+			if (decision.candidateTokens > 0 || !event.contextWindow) {
+				adapter.appendMetric({
+					kind: "gate",
+					ts: Date.now(),
+					contextTokens: tokens,
+					contextWindow: event.contextWindow ?? 0,
+					candidateTokens: decision.candidateTokens,
+					projectSavingsUsd: decision.projectSavingsUsd,
+					fire: decision.fire,
+					records: state.toolCalls.size,
+					turn: state.currentTurn,
+				});
+			}
+			if (event.contextWindow && decision.fire && decision.candidateRanges.length > 0) {
 				autoMoltInFlight = true;
 				// Off-band (managed async): summarize candidates, push blocks for the next pass.
 				void runAutoMolt(decision.candidateRanges.flatMap((r) => r.toolCallIds))
@@ -114,7 +129,10 @@ export function molt(adapter: HostAdapter, summarizer?: Summarizer): void {
 			const id = typeof ts === "number" ? state.messageIds.get(ts) : undefined;
 			return id ? [{ startId: id, endId: id }] : [];
 		});
-		if (ranges.length === 0) return;
+		if (ranges.length === 0) {
+			adapter.log?.("warn", `molt: auto-molt resolved none of ${toolCallIds.length} candidate id(s)`);
+			return;
+		}
 
 		const summary = await summarizeRanges({
 			ranges,
@@ -133,6 +151,9 @@ export function molt(adapter: HostAdapter, summarizer?: Summarizer): void {
 		}));
 		const sourceTokens = estimateRangeSourceTokens(messages, state, summary.ranges);
 		createBlocks(summary.topic, taggedRanges, state, sourceTokens);
+		// Never propose these tool results again: the block already replaced them,
+		// and re-summarizing would overlap it on every later pass.
+		for (const toolCallId of toolCallIds) state.prunedToolIds.add(toolCallId);
 		const sourceTotal = sourceTokens.reduce((a, b) => a + b, 0);
 		const summaryTotal = taggedRanges.reduce((a, r) => a + estimateTokens(r.summary), 0);
 		adapter.appendMetric({

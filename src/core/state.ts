@@ -133,23 +133,29 @@ export function deserializeMoltState(raw: unknown): Partial<MoltState> | undefin
 				Number.isFinite(b?.endTimestamp) &&
 				(b.anchorTimestamp === null || Number.isFinite(b.anchorTimestamp)),
 		)
-		.map((b) => ({
-			id: Number(b.id),
-			topic: String(b.topic ?? ""),
-			summary: String(b.summary ?? ""),
-			startTimestamp: Number(b.startTimestamp),
-			endTimestamp: Number(b.endTimestamp),
-			// anchorTimestamp is Infinity in-memory for end-of-conversation blocks;
-			// JSON round-trips it as null — repair to endTimestamp + 0.5 on load.
-			anchorTimestamp:
-				typeof b.anchorTimestamp === "number" && Number.isFinite(b.anchorTimestamp)
-					? b.anchorTimestamp
-					: Number(b.endTimestamp) + 0.5,
-			active: b.active !== false,
-			sourceTokens: Math.max(0, Number(b.sourceTokens ?? 0)),
-			summaryTokenEstimate: Number(b.summaryTokenEstimate ?? 0),
-			createdAt: Number(b.createdAt ?? 0),
-		}));
+		.map((b) => {
+			const summary = String(b.summary ?? "");
+			// A block built from a missing per-range summary stored the word "undefined";
+			// applying it would replace archived context with that word.
+			const degenerate = summary.split("Expand originals:")[0]!.trim() === "undefined";
+			return {
+				id: Number(b.id),
+				topic: String(b.topic ?? ""),
+				summary,
+				startTimestamp: Number(b.startTimestamp),
+				endTimestamp: Number(b.endTimestamp),
+				// anchorTimestamp is Infinity in-memory for end-of-conversation blocks;
+				// JSON round-trips it as null — repair to endTimestamp + 0.5 on load.
+				anchorTimestamp:
+					typeof b.anchorTimestamp === "number" && Number.isFinite(b.anchorTimestamp)
+						? b.anchorTimestamp
+						: Number(b.endTimestamp) + 0.5,
+				active: b.active !== false && !degenerate,
+				sourceTokens: Math.max(0, Number(b.sourceTokens ?? 0)),
+				summaryTokenEstimate: Number(b.summaryTokenEstimate ?? 0),
+				createdAt: Number(b.createdAt ?? 0),
+			};
+		});
 	return {
 		compressionBlocks: validBlocks,
 		nextBlockId: data.nextBlockId ?? (validBlocks.length > 0 ? Math.max(0, ...validBlocks.map((b) => b.id)) + 1 : 1),
@@ -158,7 +164,9 @@ export function deserializeMoltState(raw: unknown): Partial<MoltState> | undefin
 		prunedToolIds: new Set(data.prunedToolIds ?? []),
 		// Recomputed from blocks, never trusted from disk: pre-2026-12 states persisted a
 		// per-pass counter inflated by re-application on every request.
-		tokensSaved: validBlocks.reduce((sum, b) => sum + Math.max(0, b.sourceTokens - b.summaryTokenEstimate), 0),
+		tokensSaved: validBlocks
+			.filter((b) => b.active)
+			.reduce((sum, b) => sum + Math.max(0, b.sourceTokens - b.summaryTokenEstimate), 0),
 		readRate: data.readRate ?? 0,
 		writeRate: data.writeRate ?? 0,
 		manualMode: data.manualMode ?? false,

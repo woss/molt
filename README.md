@@ -18,7 +18,7 @@ flowchart TB
         E["context event"] --> F["splicer: splice compression blocks,<br>repair orphans, dedup, purge errors,<br>inject sticky mNNN ids"]
     end
     F --> G{"scheduler gate"}
-    G -- "context > 70% or candidates ≥ 20k,<br>net savings > $0" --> H["summarizer<br>(configurable model, default @smol)"]
+    G -- "context > 70% or candidates ≥ 10k,<br>net savings > $0" --> H["summarizer<br>(configurable model, default @smol)"]
     G -- gate fails --> F
     H --> I["persistOriginal()<br>~/.omp/agent/molt-archive/&lt;hash&gt;.json"]
     H --> J["CompressionBlock bN"]
@@ -39,7 +39,7 @@ projectSavingsUsd = candidateTokens × cacheReadRate × SAVINGS_HORIZON (50 requ
                   − summarizerCostEstimate (1000 × input rate + 600 × output rate)
 ```
 
-The gate **arms** when context usage exceeds `maxContextPercent` (default 0.70) _or_ stale candidate mass reaches 20k tokens — large-window sessions (1M+) accumulate worth-molting history far below 70%. Once armed, it fires when **all** of: auto mode on, stale candidates outside the protected turn window exist, and `projectSavingsUsd > 0` (or unknown pricing with >20k candidate tokens). This is the only policy in the codebase — no adaptive thresholds.
+The gate **arms** when context usage exceeds `maxContextPercent` (default 0.70) _or_ stale candidate mass reaches 10k tokens — large-window sessions (1M+) accumulate worth-molting history far below 70%. Once armed, it fires when **all** of: auto mode on, stale candidates outside the protected turn window exist, and `projectSavingsUsd > 0` (or unknown pricing with ≥10k candidate tokens). This is the only policy in the codebase — no adaptive thresholds.
 
 ### Splice pipeline
 
@@ -95,7 +95,7 @@ sequenceDiagram
     Splice->>Splice: splice active blocks, dedup,<br>purge errors, inject mNNN ids
     Splice-->>Hooks: pruned message list (sent upstream)
     Hooks->>Sched: context tokens / window / model cost
-    Sched->>Sched: arm? (context > 70% or candidates ≥ 20k)<br>economics? (net savings > $0)
+    Sched->>Sched: arm? (context > 70% or candidates ≥ 10k)<br>economics? (net savings > $0)
     Sched-->>Sum: fire → summarize candidate ranges (async, off-band)
     Sum-->>Hooks: CompressionBlock bN (applies on request N+1)
     Model->>Hooks: response (message_end)
@@ -127,11 +127,11 @@ flowchart TB
     C -- none --> OFF
     C -- yes --> ARM{"armed?"}
     ARM -- "context > 70% of window" --> ECON
-    ARM -- "candidate mass ≥ 20k tokens" --> ECON
+    ARM -- "candidate mass ≥ 10k tokens" --> ECON
     ARM -- neither --> OFF
     ECON{"projectSavingsUsd > 0?"} -- yes --> FIRE["summarize ranges off-band<br>archive originals → hash<br>push block bN for next pass"]
     ECON -- "no (rates known)" --> OFF
-    ECON -- "rates unknown" --> FB{"candidates > 20k?"} -- yes --> FIRE
+    ECON -- "rates unknown" --> FB{"candidates ≥ 10k?"} -- yes --> FIRE
     FB -- no --> OFF
 ```
 
