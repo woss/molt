@@ -229,6 +229,7 @@ export function createTools(host: HostAdapter, state: MoltState): MoltToolDef[] 
 				: requested;
 			const sourceTokens = estimateRangeSourceTokens(messages, state, requested);
 			const { blockIds, expandedSummaries } = createBlocks(topic, ranges, state, sourceTokens);
+			host.persistState?.();
 			const sourceTotal = sourceTokens.reduce((a, b) => a + b, 0);
 			const summaryTotal = expandedSummaries.reduce((a, s) => a + estimateTokens(s), 0);
 			host.appendMetric({

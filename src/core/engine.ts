@@ -151,6 +151,9 @@ export function molt(adapter: HostAdapter, summarizer?: Summarizer): void {
 		}));
 		const sourceTokens = estimateRangeSourceTokens(messages, state, summary.ranges);
 		createBlocks(summary.topic, taggedRanges, state, sourceTokens);
+		// Publish immediately: dashboards read the session stream, and the next
+		// agent_end can be minutes away in a long tool loop.
+		adapter.persistState?.();
 		// Never propose these tool results again: the block already replaced them,
 		// and re-summarizing would overlap it on every later pass.
 		for (const toolCallId of toolCallIds) state.prunedToolIds.add(toolCallId);

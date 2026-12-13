@@ -170,6 +170,7 @@ export function createOmp(pi: ExtensionAPI): { adapter: HostAdapter; summarizer:
 		appendMetric(entry: MoltMetricEntry) {
 			pi.appendEntry("molt-metric", entry);
 		},
+		persistState: saveState,
 		notify(message, level) {
 			latestCtx?.ui?.notify?.(message, level);
 		},
@@ -211,7 +212,7 @@ export function createOmp(pi: ExtensionAPI): { adapter: HostAdapter; summarizer:
 					systemPrompt: [SUMMARIZER_SYSTEM_PROMPT],
 					messages: [{ role: "user", content: [{ type: "text", text: input }], timestamp: Date.now() }],
 				},
-				{ apiKey, maxTokens: 4096, temperature: 0, headers },
+				{ apiKey, maxTokens: 8192, temperature: 0, headers },
 			);
 			if (response.errorMessage) throw new Error(`molt: summarizer error: ${response.errorMessage}`);
 			return extractOutputText(response);

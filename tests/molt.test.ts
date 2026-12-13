@@ -497,6 +497,22 @@ describe("molt tool", () => {
 		const details = result.details ?? {};
 		expect(details.blockIds).toEqual([1]);
 	});
+
+	it("persists state as soon as the block exists, not at agent_end", async () => {
+		const host = fakeHost();
+		let persisted = 0;
+		host.persistState = () => {
+			persisted++;
+		};
+		host.state.messageIdSnapshot.set("m001", 1000);
+		host.state.messageIdSnapshot.set("m005", 1004);
+		const [moltTool] = createTools(host, host.state);
+		await moltTool.execute("t1", {
+			topic: "persist now",
+			ranges: [{ startId: "m001", endId: "m005", summary: "s" }],
+		});
+		expect(persisted).toBe(1);
+	});
 });
 describe("deepseek nested-arguments wrapper", () => {
 	function fakeHost(): HostAdapter {

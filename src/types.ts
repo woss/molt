@@ -90,6 +90,8 @@ export interface HostAdapter {
 	/** Current branch's messages, for range collection and archiving. */
 	sessionMessages(): MoltMessage[];
 	appendMetric(entry: MoltMetricEntry): void;
+	/** Flush state to durable storage (dashboards read it; do not wait for session end). */
+	persistState?(): void;
 	notify?(message: string, level: "info" | "warn" | "error"): void;
 	log?(level: "info" | "warn", message: string): void;
 }
